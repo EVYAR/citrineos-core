@@ -738,6 +738,11 @@ export interface IReservationRepository {
 }
 
 export interface IOCPPMessageRepository {
+  findAcceptedStartRetry?(
+    tenantId: number,
+    ocppConnectionName: string,
+    request: OCPP1_6.StartTransactionRequest,
+  ): Promise<OCPP1_6.StartTransactionResponse | undefined>;
   createOCPPMessage(
     tenantId: number,
     ocppConnectionName: string,

@@ -38,6 +38,7 @@ function makeHandler(
   overrides: {
     connectorRepository?: Partial<IConnectorRepository>;
     transactionEventRepository?: Partial<ITransactionRepository>;
+    ocppMessageRepository?: any;
     transactionService?: Record<string, unknown>;
   } = {},
 ) {
@@ -69,6 +70,7 @@ function makeHandler(
   const handler = new StartTransactionRequestOcpp16Handler({
     logger,
     ocppSender,
+    ocppMessageRepository: overrides.ocppMessageRepository,
     connectorRepository: connectorRepository as unknown as IConnectorRepository,
     transactionRepository: transactionEventRepository as unknown as ITransactionRepository,
     transactionService: transactionService as any,
@@ -84,6 +86,22 @@ function makeHandler(
 }
 
 describe('StartTransactionRequestOcpp16Handler', () => {
+  it('returns the committed transaction number on an exact retry without creating or deactivating a session', async () => {
+    const reply = { transactionId: 1837, idTagInfo: { status: OCPP1_6.StartTransactionResponseStatus.Accepted } };
+    const lookup = vi.fn().mockResolvedValue(reply);
+    const { handler, ocppSender, transactionService, transactionEventRepository } = makeHandler({
+      ocppMessageRepository: { findAcceptedStartRetry: lookup },
+      transactionService: { authorizeOcpp16IdToken: vi.fn().mockResolvedValue({
+        transactionId: 0, idTagInfo: { status: OCPP1_6.StartTransactionResponseStatus.ConcurrentTx },
+      }) },
+    });
+    const message = makeMessage({ connectorId: 1, idTag: 'retry', timestamp: new Date().toISOString(), meterStart: 100 });
+    await handler.handle(message);
+    expect(lookup).toHaveBeenCalledWith(DEFAULT_TENANT_ID, 'station-001', message.payload);
+    expect(ocppSender.sendCallResultWithMessage).toHaveBeenCalledWith(message, reply);
+    expect(transactionEventRepository.createTransactionByStartTransaction).not.toHaveBeenCalled();
+    expect(transactionService.deactivateOtherActiveTransactionsAtEvse).not.toHaveBeenCalled();
+  });
   describe('deactivateOtherActiveTransactionsAtEvse16', () => {
     it('calls deactivateOtherActiveTransactionsAtEvse when connector is found', async () => {
       const { handler, transactionService } = makeHandler();
