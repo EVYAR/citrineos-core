@@ -1,0 +1,1 @@
+{"type":"patch","summary":"Replay the accepted OCPP 1.6 transaction number for exact start retries on the same active connector."}

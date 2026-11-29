@@ -14,7 +14,7 @@ import {
   hashNativeAdmissionRequest,
   type TransactionService,
 } from '@modules/transactions/transaction-service.js';
-import type { IConnectorRepository, ITransactionRepository } from '@citrineos/dal';
+import type { IConnectorRepository, IOCPPMessageRepository, ITransactionRepository } from '@citrineos/dal';
 
 @AsRequestHandler([OCPPVersion.OCPP1_6], OCPP_CallAction.StartTransaction)
 export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
@@ -23,20 +23,25 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
   protected _transactionRepository: ITransactionRepository;
   protected _transactionService: TransactionService;
 
+  private readonly messages?: IOCPPMessageRepository;
+
   constructor({
     logger,
     ocppSender,
+    ocppMessageRepository,
     connectorRepository,
     transactionRepository,
     transactionService,
   }: AbstractHandlerDependencies & {
     ocppSender: IOcppSender;
+    ocppMessageRepository?: IOCPPMessageRepository;
     connectorRepository: IConnectorRepository;
     transactionRepository: ITransactionRepository;
     transactionService: TransactionService;
   }) {
     super(logger);
 
+    this.messages = ocppMessageRepository;
     this._ocppSender = ocppSender;
     this._connectorRepository = connectorRepository;
     this._transactionRepository = transactionRepository;
@@ -67,6 +72,19 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
       request.idTag,
       request.connectorId,
     );
+    if (response.idTagInfo.status === OCPP1_6.StartTransactionResponseStatus.ConcurrentTx) {
+      let prior: OCPP1_6.StartTransactionResponse | undefined;
+      try {
+        prior = await this.messages?.findAcceptedStartRetry?.(tenantId, ocppConnectionName, request);
+      } catch {
+        this._logger.warn('Could not verify the original StartTransaction reply');
+      }
+      if (prior) {
+        recordAuthorizeResult({ status: prior.idTagInfo.status, ocppVersion: String(message.protocol), action: 'StartTransaction' });
+        await this._ocppSender.sendCallResultWithMessage(message, prior);
+        return;
+      }
+    }
     recordAuthorizeResult({
       status: response.idTagInfo.status,
       ocppVersion: String(message.protocol),
