@@ -6,10 +6,14 @@
 
 ARG NODE_IMAGE=git.ev-yar.ir/evyar/node:24.16.0-alpine
 ARG NPM_REGISTRY=https://npm.ev-yar.ir/
+ARG APK_MIRROR=https://mirror.arvancloud.ir/alpine
 
 FROM ${NODE_IMAGE} AS builder
 
-RUN apk add --no-cache python3 py3-setuptools make g++ cmake
+ARG APK_MIRROR
+RUN alpine_version="$(cut -d. -f1,2 /etc/alpine-release)" \
+    && printf '%s/v%s/main\n%s/v%s/community\n' "$APK_MIRROR" "$alpine_version" "$APK_MIRROR" "$alpine_version" > /etc/apk/repositories \
+    && apk add --no-cache python3 py3-setuptools make g++ cmake
 
 ARG NPM_REGISTRY
 RUN npm config set registry "$NPM_REGISTRY" \

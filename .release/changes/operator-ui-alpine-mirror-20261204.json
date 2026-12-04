@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "summary": "Use the reachable Alpine package mirror for the Operator UI's build toolchain so dev rebuilds can complete and ship the server-side Core transport."
+}
