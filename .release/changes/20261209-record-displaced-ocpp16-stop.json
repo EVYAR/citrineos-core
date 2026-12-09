@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "summary": "Record a late OCPP 1.6 StopTransaction for a displaced session whose physical end was not yet recorded, while continuing to ignore duplicate frames for completed sessions."
+}
