@@ -135,7 +135,9 @@ export class StopTransactionRequestOcpp16Handler extends AbstractHandler {
       return;
     }
 
-    if (!transaction.isActive) {
+    // A replacement session can deactivate this transaction before its physical stop arrives.
+    // Only a recorded end makes this frame a duplicate.
+    if (transaction.endTime != null) {
       this._logger.warn(
         `Received StopTransaction for already-ended transaction ${request.transactionId} on ${ocppConnectionName}. Ignoring.`,
       );

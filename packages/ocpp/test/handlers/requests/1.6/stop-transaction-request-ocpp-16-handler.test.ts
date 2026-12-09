@@ -47,11 +47,12 @@ function makeMessage<T extends OcppRequest>(payload: T): IMessage<T> {
  * A Transaction row as the handler finds it, with just enough surface for the handler to run:
  * the StartTransaction association it reads meterStart from, and a no-op save().
  */
-function aTransaction(isActive: boolean) {
+function aTransaction(isActive: boolean, endTime: string | null = null) {
   return {
     id: 1,
     transactionId: '100',
     isActive,
+    endTime,
     startTransaction: { meterStart: 1000 },
     save: vi.fn().mockResolvedValue(undefined),
   };
@@ -124,8 +125,30 @@ describe('StopTransactionRequestOcpp16Handler', () => {
     expect(transaction.save).toHaveBeenCalledOnce();
   });
 
-  it('does not record a second stop for an already-ended transaction', async () => {
+  it('records a late stop for a displaced transaction exactly once', async () => {
     const transaction = aTransaction(false);
+    const { handler, transactionEventRepository } = makeHandler(transaction);
+
+    await handler.handle(makeMessage(request));
+    await handler.handle(makeMessage(request));
+
+    expect(transaction.endTime).toBe(request.timestamp);
+    expect(transactionEventRepository.createStopTransaction).toHaveBeenCalledOnce();
+    expect(transactionEventRepository.createStopTransaction).toHaveBeenCalledWith(
+      DEFAULT_TENANT_ID,
+      transaction.id,
+      'station-001',
+      request.meterStop,
+      new Date(request.timestamp),
+      [],
+      'Local',
+      7,
+    );
+    expect(transaction.save).toHaveBeenCalledOnce();
+  });
+
+  it('does not record a second stop for an already-ended transaction', async () => {
+    const transaction = aTransaction(false, request.timestamp);
     const { handler, transactionEventRepository } = makeHandler(transaction);
 
     await handler.handle(makeMessage(request));
@@ -137,7 +160,7 @@ describe('StopTransactionRequestOcpp16Handler', () => {
   });
 
   it('still acknowledges a retried StopTransaction so the charger stops resending', async () => {
-    const { handler, ocppSender } = makeHandler(aTransaction(false));
+    const { handler, ocppSender } = makeHandler(aTransaction(false, request.timestamp));
 
     await handler.handle(makeMessage(request));
 

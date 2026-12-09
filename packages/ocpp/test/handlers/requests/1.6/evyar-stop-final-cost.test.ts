@@ -138,6 +138,7 @@ describe('EVYAR locked OCPP1.6 physical finalization', () => {
   it('ignores repeated physical stops after durable finalization', async () => {
     const { handler, tx, cost, createStop, save } = fixture();
     tx.isActive = false;
+    tx.endTime = request.timestamp;
     await handler.handle(message());
     expect(createStop).not.toHaveBeenCalled();
     expect(cost).not.toHaveBeenCalled();
