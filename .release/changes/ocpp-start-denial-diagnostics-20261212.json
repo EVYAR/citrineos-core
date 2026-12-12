@@ -1,0 +1,5 @@
+{
+  "component": "citrineos-core",
+  "type": "patch",
+  "summary": "Explain OCPP 1.6 charging-start authorization rejections in safe correlated server logs without changing wire decisions."
+}
