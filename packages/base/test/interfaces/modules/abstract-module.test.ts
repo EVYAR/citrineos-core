@@ -51,6 +51,11 @@ class BootRequestHandler extends AbstractHandler {
   handle = vi.fn(async () => {});
 }
 
+@AsRequestHandler([OCPPVersion.OCPP1_6], OCPP_CallAction.StartTransaction)
+class StartRequestHandler extends AbstractHandler {
+  handle = vi.fn(async () => {});
+}
+
 @AsRequestHandler([OCPPVersion.OCPP2_0_1], OCPP_CallAction.BootNotification)
 class RivalBootRequestHandler extends AbstractHandler {
   handle = vi.fn(async () => {});
@@ -345,6 +350,23 @@ describe('AbstractModule', () => {
       expect(sentError.errorCode).toBe(ErrorCode.InternalError);
       expect(sentError.message).toBe('Failed handling message: db down');
       expect(sentError.messageId).toBe('corr-1');
+    });
+
+    it('does not log the request or raw error if a StartTransaction handler throws', async () => {
+      const start = new StartRequestHandler(A_HANDLER_LOGGER);
+      start.handle.mockRejectedValue(new Error('private upstream details'));
+      const { module, sender, subLogger } = aModule({ handlers: [start] });
+      await module.handle(
+        aMessage({
+          action: OCPP_CallAction.StartTransaction,
+          protocol: OCPPVersion.OCPP1_6,
+          payload: { connectorId: 2, idTag: 'private-id-tag', timestamp: A_TIMESTAMP, meterStart: 0 },
+        }),
+      );
+
+      expect(sender.sendResponse).toHaveBeenCalledOnce();
+      expect(subLogger.error).toHaveBeenCalledWith('Failed handling OCPP 1.6 StartTransaction');
+      expect(JSON.stringify(subLogger.error.mock.calls)).not.toMatch(/private-(id-tag|upstream)/);
     });
 
     it('sends no CallError for a non-Error throw', async () => {

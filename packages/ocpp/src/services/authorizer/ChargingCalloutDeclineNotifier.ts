@@ -37,7 +37,8 @@ export class ChargingCalloutDeclineNotifier {
   start(intervalMs = 15_000): void {
     if (this.timer || this.shutdownController.signal.aborted) return;
     this.timer = setInterval(
-      () => void this.flush().catch((e) => this.logger.error(`decline flush failed: ${e}`)),
+      () =>
+        void this.flush().catch(() => this.logger.error('Could not flush real-time callout declines')),
       intervalMs,
     );
     this.timer.unref?.(); // first pass after one interval: at boot the schema may not be synced yet
@@ -88,6 +89,7 @@ export class ChargingCalloutDeclineNotifier {
       this.config.adapterBaseUrl,
     );
     url.searchParams.set('token', this.config.webhookToken);
+    let failureReason = 'ADAPTER_UNREACHABLE';
     try {
       const res = await this.fetchImpl(url, {
         method: 'POST',
@@ -103,6 +105,7 @@ export class ChargingCalloutDeclineNotifier {
         ]),
       });
       if (res.status === 200) {
+        failureReason = 'ADAPTER_DECLINE_RESPONSE_UNREADABLE';
         const acknowledgment: unknown = await res.json();
         if (
           !acknowledgment ||
@@ -112,18 +115,16 @@ export class ChargingCalloutDeclineNotifier {
           await this.fail(row, 'ADAPTER_DECLINE_NOT_FENCED');
           return false;
         }
+        failureReason = 'DECLINE_DELIVERY_RECORD_FAILED';
         await this.store.markDeclineDelivered(row.id, this.clock());
         return true;
       }
       await this.fail(row, `ADAPTER_HTTP_${res.status}`);
-    } catch (error) {
+    } catch {
       // Shutdown is not a failed delivery attempt. Keep the durable receipt due
       // for the next process, without consuming retries or releasing any slot.
       if (this.shutdownController.signal.aborted) return false;
-      await this.fail(
-        row,
-        `ADAPTER_UNREACHABLE: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      await this.fail(row, failureReason);
     }
     return false;
   }

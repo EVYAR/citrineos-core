@@ -66,7 +66,29 @@ describe('durable decline receipt contract', () => {
     const ref = await decline();
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(''));
     expect(await make(fetchImpl).flush()).toBe(0);
-    expect(await store.get(ref)).toMatchObject({ declineDeliveredAt: null, declineAttempts: 1 });
+    expect(await store.get(ref)).toMatchObject({
+      declineDeliveredAt: null,
+      declineAttempts: 1,
+      lastDeclineError: 'ADAPTER_DECLINE_RESPONSE_UNREADABLE',
+    });
+  });
+  it('does not persist or log secrets from a decline delivery error', async () => {
+    const ref = await decline();
+    const { logger } = createTestContainer();
+    const secret = 'private-webhook-token';
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error(`URL: ?token=${secret}`));
+    const notifier = new ChargingCalloutDeclineNotifier(
+      store,
+      cfg({ webhookToken: secret }),
+      logger,
+      fetchImpl,
+      () => now,
+    );
+
+    expect(await notifier.flush()).toBe(0);
+    expect(await store.get(ref)).toMatchObject({ lastDeclineError: 'ADAPTER_UNREACHABLE' });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('ADAPTER_UNREACHABLE'));
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
   });
   it('does not send unknown tenant evidence or a pending/authorized decision', async () => {
     const ref = await decline();
