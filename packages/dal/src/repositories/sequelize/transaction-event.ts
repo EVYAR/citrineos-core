@@ -662,7 +662,7 @@ export class SequelizeTransactionEventRepository
         transaction: sequelizeTransaction,
       });
       if (!authorization) {
-        this.logger.warn(`Authorization with idToken ${request.idTag} does not exist.`);
+        this.logger.warn('StartTransaction authorization no longer exists');
       }
 
       // Generate transactionId

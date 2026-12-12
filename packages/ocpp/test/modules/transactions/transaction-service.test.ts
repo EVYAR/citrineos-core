@@ -303,7 +303,7 @@ describe('TransactionService', () => {
       // Use the same idToken as the mock authorization
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         authorization.idToken,
         connectorId,
@@ -322,13 +322,15 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response, rejection } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
       );
 
       expect(response.idTagInfo.status).toBe(OCPP1_6.StartTransactionResponseStatus.Blocked);
+      expect(rejection).toEqual({ reason: 'STORED_STATUS_REJECTED' });
+      expect(realTimeAuthorizer.authorize).not.toHaveBeenCalled();
       expect(response.idTagInfo.parentIdTag).toBeUndefined();
       expect(response.idTagInfo.expiryDate).toBeUndefined();
     });
@@ -341,13 +343,14 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response, rejection } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
       );
 
       expect(response.idTagInfo.status).toBe(OCPP1_6.StartTransactionResponseStatus.Expired);
+      expect(rejection).toEqual({ reason: 'AUTHORIZATION_EXPIRED' });
       expect(response.idTagInfo.parentIdTag).toBeUndefined();
       expect(response.idTagInfo.expiryDate).toBeUndefined();
     });
@@ -363,13 +366,14 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response, rejection } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
       );
 
       expect(response.idTagInfo.status).toBe(OCPP1_6.StartTransactionResponseStatus.Invalid);
+      expect(rejection).toEqual({ reason: 'STORED_STATUS_MISSING' });
     });
 
     it('should not consult the authorizers for an authorization that has no status', async () => {
@@ -384,7 +388,7 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
@@ -403,13 +407,14 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response, rejection } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
       );
 
       expect(response.idTagInfo.status).toBe(OCPP1_6.StartTransactionResponseStatus.ConcurrentTx);
+      expect(rejection).toEqual({ reason: 'CONCURRENT_TRANSACTION' });
       expect(response.idTagInfo.parentIdTag).toBeUndefined();
       expect(response.idTagInfo.expiryDate).toBeUndefined();
     });
@@ -427,13 +432,36 @@ describe('TransactionService', () => {
 
       const messageContext = aMessageContext();
       const connectorId = 1;
-      const response = await transactionService.authorizeOcpp16IdToken(
+      const { response } = await transactionService.authorizeOcpp16IdToken(
         messageContext,
         faker.string.uuid(),
         connectorId,
       );
 
       expect(response.idTagInfo.status).toBe(OCPP1_6.StartTransactionResponseStatus.Accepted);
+    });
+
+    it('identifies a denial from an additional authorizer rather than attributing it to the relay', async () => {
+      const authorization = anAuthorization();
+      authorizationRepository.readAllByQuerystring.mockResolvedValue([authorization]);
+      transactionRepositoryMock.readAllActiveTransactionsByAuthorizationId.mockResolvedValue([]);
+      realTimeAuthorizer.authorize.mockResolvedValue(AuthorizationStatusEnum.Accepted);
+      authorizer.authorize.mockResolvedValue(AuthorizationStatusEnum.Blocked);
+
+      const { response, rejection } = await transactionService.authorizeOcpp16IdToken(
+        aMessageContext(),
+        authorization.idToken,
+        1,
+      );
+
+      expect(response).toEqual({
+        idTagInfo: { status: OCPP1_6.StartTransactionResponseStatus.Blocked },
+        transactionId: 0,
+      });
+      expect(rejection).toEqual({
+        reason: 'TARGET_AUTHORIZATION_REJECTED',
+        authorizer: 'ADDITIONAL',
+      });
     });
   });
 
