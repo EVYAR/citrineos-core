@@ -163,11 +163,7 @@ describe('RealTimeAuthorizer', () => {
     const result = await authorizer.authorize(authorization, buildContext(), evse, connector);
 
     expect(result).toBe(AuthorizationStatusEnum.Accepted);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        `Failed to save realTimeAuthLastAttempt for authorization ${authorization.id}`,
-      ),
-    );
+    expect(logger.error).toHaveBeenCalledWith('Failed to save realTimeAuthLastAttempt');
   });
 
   it('aborts the real-time auth request after the configured request timeout', async () => {

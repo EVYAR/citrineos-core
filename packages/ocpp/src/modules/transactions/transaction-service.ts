@@ -34,6 +34,37 @@ import type {
 import { OCPP1_6_Mapper } from '@citrineos/dal';
 import { OCPP2_0_1_Mapper } from '@citrineos/dal';
 import type { ILogObj, Logger } from 'tslog';
+import type {
+  RealTimeAuthorizer,
+  RealTimeRejection,
+} from '@services/authorizer/real-time-authorizer.js';
+
+type StartAuthorizationRejection = {
+  reason:
+    | 'AUTHORIZATION_NOT_FOUND'
+    | 'AUTHORIZATION_AMBIGUOUS'
+    | 'STORED_STATUS_MISSING'
+    | 'STORED_STATUS_REJECTED'
+    | 'AUTHORIZATION_EXPIRED'
+    | 'CONCURRENT_TRANSACTION'
+    | 'AUTHORIZATION_LOOKUP_FAILED'
+    | 'STORED_STATUS_UNSUPPORTED'
+    | 'CONCURRENT_TRANSACTION_LOOKUP_FAILED'
+    | 'CONNECTOR_LOOKUP_FAILED'
+    | 'TARGET_AUTHORIZATION_FAILED'
+    | 'TARGET_AUTHORIZATION_REJECTED'
+    | 'TARGET_STATUS_UNSUPPORTED'
+    | 'PARENT_AUTHORIZATION_LOOKUP_FAILED';
+  authorizer?: 'REALTIME' | 'ADDITIONAL';
+  realtime?: RealTimeRejection;
+};
+
+type StartAuthorizationResult = {
+  response: OCPP1_6.StartTransactionResponse;
+  rejection?: StartAuthorizationRejection;
+};
+
+type TargetAuthorizationTrace = Pick<StartAuthorizationRejection, 'authorizer' | 'realtime'>;
 
 /** Hash the original JSON payload with recursive key ordering, preserving array order. */
 export function hashNativeAdmissionRequest(request: unknown): string {
@@ -56,6 +87,7 @@ export class TransactionService {
   private _connectorRepository: IConnectorRepository;
   private _reservationRepository: IReservationRepository;
   private _logger: Logger<ILogObj>;
+  private readonly _realTimeAuthorizer: Pick<RealTimeAuthorizer, 'authorize'>;
   private _authorizers: IAuthorizer[];
 
   constructor({
@@ -75,7 +107,7 @@ export class TransactionService {
     evseRepository: IEvseRepository;
     connectorRepository: IConnectorRepository;
     reservationRepository: IReservationRepository;
-    realTimeAuthorizer: IAuthorizer;
+    realTimeAuthorizer: Pick<RealTimeAuthorizer, 'authorize'>;
     authorizers?: IAuthorizer[];
     logger: Logger<ILogObj>;
   }) {
@@ -86,7 +118,8 @@ export class TransactionService {
     this._connectorRepository = connectorRepository;
     this._reservationRepository = reservationRepository;
     this._logger = childLogger(logger, this.constructor.name);
-    this._authorizers = [realTimeAuthorizer, ...(authorizers || [])];
+    this._realTimeAuthorizer = realTimeAuthorizer;
+    this._authorizers = authorizers ?? [];
   }
 
   async recalculateTotalKwh(
@@ -369,7 +402,7 @@ export class TransactionService {
     context: IMessageContext,
     idToken: string,
     connectorId: number,
-  ): Promise<OCPP1_6.StartTransactionResponse> {
+  ): Promise<StartAuthorizationResult> {
     delete context.chargingAdmissionProvenance;
     const response: OCPP1_6.StartTransactionResponse = {
       idTagInfo: {
@@ -377,6 +410,12 @@ export class TransactionService {
       },
       transactionId: 0, // default zero for rejected transaction
     };
+    let failureReason: StartAuthorizationRejection['reason'] = 'AUTHORIZATION_LOOKUP_FAILED';
+    const targetTrace: TargetAuthorizationTrace = {};
+    const reject = (reason: StartAuthorizationRejection['reason']): StartAuthorizationResult => ({
+      response,
+      rejection: { reason, ...targetTrace },
+    });
 
     try {
       // Find authorization
@@ -385,27 +424,24 @@ export class TransactionService {
         idToken: idToken,
       });
       if (authorizations.length !== 1) {
-        this._logger.error(
-          `Found invalid authorizations ${JSON.stringify(authorizations)} for idToken: ${idToken}`,
+        return reject(
+          authorizations.length === 0 ? 'AUTHORIZATION_NOT_FOUND' : 'AUTHORIZATION_AMBIGUOUS',
         );
-        return response;
       }
       const authorization = authorizations[0];
 
       // Check expiration and status
       if (!authorization.status) {
-        this._logger.error(
-          `Authorization ${authorization.id} for idToken ${idToken} has no status; rejecting.`,
-        );
-        return response;
+        return reject('STORED_STATUS_MISSING');
       }
 
+      failureReason = 'STORED_STATUS_UNSUPPORTED';
       const idTokenInfoStatus = OCPP1_6_Mapper.AuthorizationMapper.toStartTransactionResponseStatus(
         authorization.status,
       );
       if (idTokenInfoStatus !== OCPP1_6.StartTransactionResponseStatus.Accepted) {
         response.idTagInfo.status = idTokenInfoStatus;
-        return response;
+        return reject('STORED_STATUS_REJECTED');
       }
 
       if (
@@ -413,19 +449,21 @@ export class TransactionService {
         new Date() > new Date(authorization.cacheExpiryDateTime)
       ) {
         response.idTagInfo.status = OCPP1_6.StartTransactionResponseStatus.Expired;
-        return response;
+        return reject('AUTHORIZATION_EXPIRED');
       }
 
       // Check concurrent transactions
       if (authorization.concurrentTransaction !== true) {
+        failureReason = 'CONCURRENT_TRANSACTION_LOOKUP_FAILED';
         const hasConcurrent = await this._hasConcurrentTransactions(tenantId, authorization.id!);
         if (hasConcurrent) {
           response.idTagInfo.status = OCPP1_6.StartTransactionResponseStatus.ConcurrentTx;
-          return response;
+          return reject('CONCURRENT_TRANSACTION');
         }
       }
 
       // Check authorizers
+      failureReason = 'CONNECTOR_LOOKUP_FAILED';
       const connector =
         await this._connectorRepository.readConnectorByStationIdAndOcpp16ConnectorId(
           tenantId,
@@ -433,17 +471,19 @@ export class TransactionService {
           connectorId,
         );
       context.requiresExplicitAuthorizationTarget = true;
+      failureReason = 'TARGET_AUTHORIZATION_FAILED';
+      const targetStatus = await this._applyAuthorizers(
+        authorization,
+        context,
+        connector?.evse,
+        connector,
+        targetTrace,
+      );
+      failureReason = 'TARGET_STATUS_UNSUPPORTED';
       response.idTagInfo.status =
-        OCPP1_6_Mapper.AuthorizationMapper.toStartTransactionResponseStatus(
-          await this._applyAuthorizers(
-            authorization,
-            context,
-            connector?.evse,
-            connector,
-          ),
-        );
+        OCPP1_6_Mapper.AuthorizationMapper.toStartTransactionResponseStatus(targetStatus);
       if (response.idTagInfo.status !== OCPP1_6.StartTransactionResponseStatus.Accepted) {
-        return response;
+        return reject('TARGET_AUTHORIZATION_REJECTED');
       }
 
       // Accept the idToken
@@ -451,6 +491,8 @@ export class TransactionService {
       response.idTagInfo.expiryDate = authorization.cacheExpiryDateTime;
       if (authorization.groupAuthorizationId) {
         // Look up the referenced Authorization for parentIdTag
+        failureReason = 'PARENT_AUTHORIZATION_LOOKUP_FAILED';
+        delete targetTrace.authorizer;
         const parentAuth = await this._authorizationRepository.readOnlyOneByQuerystring(tenantId, {
           id: authorization.groupAuthorizationId,
         });
@@ -458,12 +500,11 @@ export class TransactionService {
           response.idTagInfo.parentIdTag = parentAuth.idToken;
         }
       }
-      return response;
-    } catch (e) {
+      return { response };
+    } catch {
       delete context.chargingAdmissionProvenance;
-      this._logger.error(`Authorization for idToken ${idToken} failed.`, e);
       response.idTagInfo.status = OCPP1_6.StartTransactionResponseStatus.Invalid;
-      return response;
+      return reject(failureReason);
     }
   }
 
@@ -568,12 +609,28 @@ export class TransactionService {
     messageContext: IMessageContext,
     evse?: EvseDto,
     connector?: ConnectorDto,
+    trace?: TargetAuthorizationTrace,
   ): Promise<AuthorizationStatusEnumType> {
     let result = authorization.status;
     let completed = false;
     try {
+      if (result === AuthorizationStatusEnum.Accepted) {
+        if (trace) trace.authorizer = 'REALTIME';
+        result = await this._realTimeAuthorizer.authorize(
+          authorization,
+          messageContext,
+          evse,
+          connector,
+          trace
+            ? (rejection) => {
+                trace.realtime = rejection;
+              }
+            : undefined,
+        );
+      }
       for (const authorizer of this._authorizers) {
         if (result !== AuthorizationStatusEnum.Accepted) break;
+        if (trace) trace.authorizer = 'ADDITIONAL';
         result = await authorizer.authorize(authorization, messageContext, evse, connector);
       }
       completed = true;

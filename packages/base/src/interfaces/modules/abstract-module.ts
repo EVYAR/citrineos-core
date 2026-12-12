@@ -16,6 +16,7 @@ import {
   MessageOrigin,
   MessageState,
   OCPPVersion,
+  OCPP_CallAction,
 } from '@citrineos/types';
 import type { ICache } from '@interfaces/cache/cache.js';
 import type { AbstractHandler } from '@interfaces/handlers/abstract-handler.js';
@@ -298,7 +299,14 @@ export abstract class AbstractModule implements IModule {
 
       await handlerInstance.handle(message, props);
     } catch (error) {
-      this._logger.error('Failed handling message: ', serializeError(error), message);
+      if (
+        message.protocol === OCPPVersion.OCPP1_6 &&
+        message.action === OCPP_CallAction.StartTransaction
+      ) {
+        this._logger.error('Failed handling OCPP 1.6 StartTransaction');
+      } else {
+        this._logger.error('Failed handling message: ', serializeError(error), message);
+      }
       if (message.state === MessageState.Request) {
         // CallErrors are only emitted for Calls
         this._logger.error('Sending CallError to ChargingStation...');
