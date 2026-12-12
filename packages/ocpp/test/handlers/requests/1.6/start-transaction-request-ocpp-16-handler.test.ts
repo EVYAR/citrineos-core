@@ -363,12 +363,12 @@ describe('Actual OCPP 1.6 StartTransaction rejection diagnostics', () => {
     {
       input: {
         reasonCode: 'PACKAGE_ENFORCEMENT_EMSP_UNAVAILABLE',
-        detailCode: 'CREDENTIAL_TIMEOUT',
+        detailCode: 'CREDENTIAL_CHECK_TIMEOUT',
         correlationId: RELAY_CORRELATION,
       },
       expected: {
         relayReasonCode: 'PACKAGE_ENFORCEMENT_EMSP_UNAVAILABLE',
-        relayDetailCode: 'CREDENTIAL_TIMEOUT',
+        relayDetailCode: 'CREDENTIAL_CHECK_TIMEOUT',
         relayCorrelationId: RELAY_CORRELATION,
       },
     },

@@ -83,6 +83,7 @@ const relayDetailCodes: Record<string, true> = {
   MEMBERSHIP_EXPIRED: true,
   MEMBERSHIP_REVOKED: true,
   PAYMENT_BLOCKED: true,
+  PACKAGE_EXHAUSTED: true,
   ADMISSION_TIMEOUT: true,
   ADMISSION_UNAVAILABLE: true,
   ADMISSION_DENIAL_RESPONSE_INVALID: true,
@@ -99,15 +100,16 @@ const relayDetailCodes: Record<string, true> = {
   ADMISSION_FINANCIAL_SECURITY_UNKNOWN: true,
   ADMISSION_FINANCIAL_SECURITY_EXPIRED: true,
   ADMISSION_FINANCIAL_REFS_MISSING: true,
-  CREDENTIAL_TIMEOUT: true,
-  CREDENTIAL_UNAVAILABLE: true,
+  CREDENTIAL_CHECK_TIMEOUT: true,
+  CREDENTIAL_CHECK_FAILED: true,
 };
 
 function isRelayDetailCode(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     (Object.hasOwn(relayDetailCodes, value) ||
-      (value.length === 18 && /^ADMISSION_HTTP_[45]\d\d$/.test(value)))
+      (value.length === 18 && /^ADMISSION_HTTP_[45]\d\d$/.test(value)) ||
+      (value.length === 25 && /^CREDENTIAL_CHECK_HTTP_[45]\d\d$/.test(value)))
   );
 }
 
