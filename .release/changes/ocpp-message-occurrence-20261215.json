@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "summary": "Keep charger replies tied to the correct charging request when a charger reuses an OCPP message ID, so a recorded charge can release its driver's charging slot normally."
+}
