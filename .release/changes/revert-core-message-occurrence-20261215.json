@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "summary": "Restore the previous CitrineOS Core OCPP message correlation behavior while moving occurrence handling to the Adapter."
+}
