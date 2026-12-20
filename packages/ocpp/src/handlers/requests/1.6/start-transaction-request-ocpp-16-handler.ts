@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Contributors to the CitrineOS Project
 //
 // SPDX-License-Identifier: Apache-2.0
-import { createHash } from 'node:crypto';
 import {
   AbstractHandler,
   type AbstractHandlerDependencies,
@@ -10,7 +9,7 @@ import {
   type IOcppSender,
   recordAuthorizeResult,
 } from '@citrineos/base';
-import { OCPP1_6, OCPP_CallAction, OCPPVersion } from '@citrineos/types';
+import { type HandlerProperties, OCPP1_6, OCPP_CallAction, OCPPVersion } from '@citrineos/types';
 import {
   hashNativeAdmissionRequest,
   type TransactionService,
@@ -49,36 +48,39 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
     this._transactionService = transactionService;
   }
 
-  async handle(message: IMessage<OCPP1_6.StartTransactionRequest>): Promise<void> {
+  async handle(
+    message: IMessage<OCPP1_6.StartTransactionRequest>,
+    props?: HandlerProperties,
+  ): Promise<void> {
     delete message.context.chargingAdmissionProvenance;
     message.context.nativeAdmissionRequest = {
       id: message.context.correlationId,
       hash: hashNativeAdmissionRequest(message.payload),
     };
+    this._logger.debug(
+      this.createHandlerReceivedMessageLog(`StartTransactionRequest ${message.protocol}`),
+      message,
+      props,
+    );
     const tenantId = message.context.tenantId;
     const ocppConnectionName = message.context.ocppConnectionName;
     const request = message.payload;
 
     // Authorize
-    const { response, rejection } = await this._transactionService.authorizeOcpp16IdToken(
+    const response = await this._transactionService.authorizeOcpp16IdToken(
       message.context,
       request.idTag,
       request.connectorId,
     );
-    let retryLookupFailed = false;
     if (response.idTagInfo.status === OCPP1_6.StartTransactionResponseStatus.ConcurrentTx) {
       let prior: OCPP1_6.StartTransactionResponse | undefined;
       try {
         prior = await this.messages?.findAcceptedStartRetry?.(tenantId, ocppConnectionName, request);
       } catch {
-        retryLookupFailed = true;
+        this._logger.warn('Could not verify the original StartTransaction reply');
       }
       if (prior) {
-        recordAuthorizeResult({
-          status: prior.idTagInfo.status,
-          ocppVersion: String(message.protocol),
-          action: 'StartTransaction',
-        });
+        recordAuthorizeResult({ status: prior.idTagInfo.status, ocppVersion: String(message.protocol), action: 'StartTransaction' });
         await this._ocppSender.sendCallResultWithMessage(message, prior);
         return;
       }
@@ -92,10 +94,6 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
     // Send response to charger
     if (response.idTagInfo.status !== OCPP1_6.StartTransactionResponseStatus.Accepted) {
       delete message.context.chargingAdmissionProvenance;
-      this.logRejection(message, response, {
-        ...rejection,
-        ...(retryLookupFailed ? { retryLookupFailed } : {}),
-      });
       await this._ocppSender.sendCallResultWithMessage(message, response);
     } else {
       try {
@@ -108,12 +106,19 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
             message.context.chargingAdmissionProvenance,
           );
         response.transactionId = parseInt(newTransaction.transactionId);
-      } catch {
+      } catch (error) {
         delete message.context.chargingAdmissionProvenance;
+        const errorMessage = (error as Error).message || '';
+        if (errorMessage.includes('Charging station') && errorMessage.includes('does not exist')) {
+          this._logger.error(
+            `Charging station ${ocppConnectionName} does not exist for idTag ${request.idTag}`,
+          );
+        } else {
+          this._logger.error(`Failed to create transaction for idTag ${request.idTag}`, error);
+        }
         response.idTagInfo = {
           status: OCPP1_6.StartTransactionResponseStatus.Invalid,
         };
-        this.logRejection(message, response, { reason: 'TRANSACTION_CREATE_FAILED' });
       }
       await this._ocppSender.sendCallResultWithMessage(message, response);
     }
@@ -142,24 +147,6 @@ export class StartTransactionRequestOcpp16Handler extends AbstractHandler {
         ocppConnectionName,
       );
     }
-  }
-
-  private logRejection(
-    message: IMessage<OCPP1_6.StartTransactionRequest>,
-    response: OCPP1_6.StartTransactionResponse,
-    details: object,
-  ): void {
-    const { correlationId, ocppConnectionName, tenantId } = message.context;
-    this._logger.warn('OCPP 1.6 StartTransaction rejected', {
-      event: 'ocpp.start_transaction.rejected',
-      tenantId,
-      stationIdHash: createHash('sha256').update(ocppConnectionName).digest('hex'),
-      correlationIdHash: createHash('sha256').update(correlationId).digest('hex'),
-      connectorId: message.payload.connectorId,
-      status: response.idTagInfo.status,
-      transactionId: response.transactionId,
-      ...details,
-    });
   }
 
   protected async deactivateOtherActiveTransactionsAtEvse16(
