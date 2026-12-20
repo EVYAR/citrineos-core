@@ -23,8 +23,5 @@ export interface RealTimeAuthorizationResponse {
   data: {
     allowed: string;
     reason?: string;
-    reasonCode?: string;
-    detailCode?: string;
-    correlationId?: string;
   };
 }

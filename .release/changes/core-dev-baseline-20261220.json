@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "summary": "Restore the previously deployed Core charging-start authorization and decline handling without the later diagnostic changes."
+}

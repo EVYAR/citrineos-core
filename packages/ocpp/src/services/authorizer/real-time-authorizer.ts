@@ -34,110 +34,6 @@ function beforeAuthorizationAbort<T>(work: Promise<T>, signal: AbortSignal): Pro
   });
 }
 
-type RealTimeRejectionReason =
-  | 'STORED_STATUS_REJECTED'
-  | 'STATION_LOOKUP_FAILED'
-  | 'UNSUPPORTED_STATION_PROTOCOL'
-  | 'INVALID_PROTOCOL_TARGET'
-  | 'EXPLICIT_TARGET_NOT_FENCEABLE'
-  | 'REPLAYED_LAST_ATTEMPT'
-  | 'CALLOUT_BEGIN_FAILED'
-  | 'CALLOUT_ALREADY_DECLINED'
-  | 'OIDC_TOKEN_UNAVAILABLE'
-  | 'REQUEST_DEADLINE_EXCEEDED'
-  | 'RELAY_REQUEST_FAILED'
-  | 'RELAY_HTTP_ERROR'
-  | 'RELAY_RESPONSE_UNREADABLE'
-  | 'RELAY_DECISION_UNRECOGNIZED'
-  | 'RELAY_DENIED'
-  | 'CALLOUT_NOT_PENDING'
-  | 'CALLOUT_AUTHORIZATION_WRITE_FAILED';
-
-type RelayDecision = 'BLOCKED' | 'EXPIRED' | 'NO_CREDIT' | 'NOT_ALLOWED';
-
-export type RealTimeRejection = {
-  reason: RealTimeRejectionReason;
-  relayDecision?: RelayDecision;
-  relayReasonCode?: string;
-  relayDetailCode?: string;
-  relayCorrelationId?: string;
-  relayHttpStatus?: number;
-};
-
-const relayReasonCodes: Record<string, true> = {
-  STATION_MAPPING_UNRESOLVED: true,
-  LOCATION_TIER_UNRESOLVED: true,
-  MASTER_CARD_RESOLVER_UNAVAILABLE: true,
-  MASTER_CARD_BLOCKED: true,
-  MASTER_CARD_DENIED: true,
-  PACKAGE_ENFORCEMENT_EMSP_UNAVAILABLE: true,
-  PACKAGE_CREDENTIAL_INVALID: true,
-  CORE_TARGET_EVIDENCE_UNSUPPORTED: true,
-  PACKAGE_TARGET_UNRESOLVED: true,
-  PACKAGE_ADMISSION_UNAVAILABLE: true,
-  PACKAGE_ADMISSION_NOT_READY: true,
-  PACKAGE_ADMISSION_OUTCOME_UNKNOWN: true,
-};
-const relayDetailCodes: Record<string, true> = {
-  ACCOUNT_SESSION_EXISTS: true,
-  MEMBERSHIP_EXPIRED: true,
-  MEMBERSHIP_REVOKED: true,
-  PAYMENT_BLOCKED: true,
-  PACKAGE_EXHAUSTED: true,
-  ADMISSION_TIMEOUT: true,
-  ADMISSION_UNAVAILABLE: true,
-  ADMISSION_DENIAL_RESPONSE_INVALID: true,
-  ADMISSION_NO_SEGMENT: true,
-  ADMISSION_DISPATCH_AUTHORIZATION_MISSING: true,
-  ADMISSION_DISPATCH_AUTHORIZATION_MISMATCH: true,
-  ADMISSION_DISPATCH_AUTHORIZATION_EXPIRED: true,
-  ADMISSION_SEGMENT_EXPIRED: true,
-  ADMISSION_ENVELOPE_MISSING: true,
-  ADMISSION_ENVELOPE_NOT_POSITIVE: true,
-  ADMISSION_ENVELOPE_EXPIRED: true,
-  ADMISSION_FINANCIAL_SECURITY_MISSING: true,
-  ADMISSION_FINANCIAL_SECURITY_MISMATCH: true,
-  ADMISSION_FINANCIAL_SECURITY_UNKNOWN: true,
-  ADMISSION_FINANCIAL_SECURITY_EXPIRED: true,
-  ADMISSION_FINANCIAL_REFS_MISSING: true,
-  CREDENTIAL_CHECK_TIMEOUT: true,
-  CREDENTIAL_CHECK_FAILED: true,
-};
-
-function isRelayDetailCode(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    (Object.hasOwn(relayDetailCodes, value) ||
-      (value.length === 18 && /^ADMISSION_HTTP_[45]\d\d$/.test(value)) ||
-      (value.length === 25 && /^CREDENTIAL_CHECK_HTTP_[45]\d\d$/.test(value)))
-  );
-}
-
-function relayRejection(
-  relayDecision: RelayDecision,
-  data: RealTimeAuthorizationResponse['data'],
-): RealTimeRejection {
-  const { reasonCode, detailCode, correlationId } = data;
-  const rejection: RealTimeRejection = { reason: 'RELAY_DENIED', relayDecision };
-  if (
-    typeof reasonCode === 'string' &&
-    (Object.hasOwn(relayReasonCodes, reasonCode) ||
-      (reasonCode.startsWith('PACKAGE_ADMISSION_') &&
-        isRelayDetailCode(reasonCode.slice('PACKAGE_ADMISSION_'.length))))
-  ) {
-    rejection.relayReasonCode = reasonCode;
-  }
-  if (isRelayDetailCode(detailCode)) rejection.relayDetailCode = detailCode;
-  if (
-    typeof correlationId === 'string' &&
-    correlationId.length === 36 &&
-    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(correlationId)
-  ) {
-    rejection.relayCorrelationId = correlationId;
-  }
-  return rejection;
-}
-
 export class RealTimeAuthorizer implements IAuthorizer {
   private _chargingStationRepository: IChargingStationRepository;
   private _authorizationRepository: IAuthorizationRepository;
@@ -194,20 +90,21 @@ export class RealTimeAuthorizer implements IAuthorizer {
     context: IMessageContext,
     evse?: EvseDto,
     connector?: ConnectorDto,
-    onRejected?: (rejection: RealTimeRejection) => void,
   ): Promise<AuthorizationStatusEnumType> {
     delete context.chargingAdmissionProvenance;
     if (!authorization.realTimeAuthUrl) {
-      this._logger.debug('No real-time authorization endpoint configured');
+      this._logger.debug(`No Realtime Auth URL from authorization ${authorization.id}`);
       return authorization.status;
     } else if (
       !authorization.realTimeAuth ||
       authorization.realTimeAuth === AuthorizationWhitelistEnum.Allowed
     ) {
-      this._logger.debug('Real-time authorization skipped by whitelist policy');
+      this._logger.debug(`Realtime Auth whitelisted for authorization ${authorization.id}`);
       return authorization.status;
     } else if (authorization.status !== AuthorizationStatusEnum.Accepted) {
-      onRejected?.({ reason: 'STORED_STATUS_REJECTED' });
+      this._logger.debug(
+        `Skipping Realtime Auth for authorization ${authorization.id} with status ${authorization.status}`,
+      );
       return authorization.status;
     }
 
@@ -220,10 +117,6 @@ export class RealTimeAuthorizer implements IAuthorizer {
     let result: AuthorizationStatusEnumType = AuthorizationStatusEnum.Invalid;
     let chargingCalloutRef: string | undefined;
     let oidcFailed = false;
-    let reason: RealTimeRejectionReason = 'STATION_LOOKUP_FAILED';
-    let deadline: AbortSignal | undefined;
-    let expiresAt: number | undefined;
-    let relayHttpStatus: number | undefined;
     let requiresLiveTarget = Boolean(
       this._calloutStore && (evse || connector || context.requiresExplicitAuthorizationTarget),
     );
@@ -270,7 +163,6 @@ export class RealTimeAuthorizer implements IAuthorizer {
             ocppConnectorId = explicitConnector.evseTypeConnectorId;
             break;
           default:
-            reason = 'UNSUPPORTED_STATION_PROTOCOL';
             throw new Error('Explicit charging target has no supported station protocol');
         }
         if (
@@ -279,7 +171,6 @@ export class RealTimeAuthorizer implements IAuthorizer {
           !Number.isInteger(ocppConnectorId) ||
           ocppConnectorId! <= 0
         ) {
-          reason = 'INVALID_PROTOCOL_TARGET';
           throw new Error('Explicit charging target has no valid protocol identifiers');
         }
       }
@@ -296,7 +187,6 @@ export class RealTimeAuthorizer implements IAuthorizer {
         requiresLiveTarget &&
         (targetSource !== 'EXPLICIT' || connectorId === undefined || authorization.id === undefined)
       ) {
-        reason = 'EXPLICIT_TARGET_NOT_FENCEABLE';
         throw new Error('Explicit charging target cannot be durably fenced');
       }
       if (authorization.realTimeAuthLastAttempt && !requiresLiveTarget) {
@@ -314,9 +204,9 @@ export class RealTimeAuthorizer implements IAuthorizer {
           const now = new Date();
           const diffInSeconds = (now.getTime() - lastAttempt.getTime()) / 1000;
           if (diffInSeconds < timeout) {
-            if (realTimeAuthLastAttempt.result !== AuthorizationStatusEnum.Accepted) {
-              onRejected?.({ reason: 'REPLAYED_LAST_ATTEMPT' });
-            }
+            this._logger.debug(
+              `Skipping Realtime Auth for authorization ${authorization.id} due to timeout (${diffInSeconds}s < ${timeout}s)`,
+            );
             return realTimeAuthLastAttempt.result;
           }
         }
@@ -331,7 +221,6 @@ export class RealTimeAuthorizer implements IAuthorizer {
         authorization.id !== undefined
       ) {
         const callouts = this._config.realTimeAuthChargingCallouts!;
-        reason = 'CALLOUT_BEGIN_FAILED';
         const begun = await this._calloutStore.begin(
           {
             tenantId: context.tenantId,
@@ -344,7 +233,9 @@ export class RealTimeAuthorizer implements IAuthorizer {
           callouts.fenceSeconds * 1000,
         );
         if (begun.kind === 'FENCED_DECLINED') {
-          onRejected?.({ reason: 'CALLOUT_ALREADY_DECLINED' });
+          this._logger.warn(
+            `Realtime Auth fenced: callout ${begun.ref} was already declined before power`,
+          );
           return AuthorizationStatusEnum.Invalid;
         }
         chargingCalloutRef = begun.ref;
@@ -364,15 +255,17 @@ export class RealTimeAuthorizer implements IAuthorizer {
         ...(chargingCalloutRef ? { chargingCalloutRef } : {}),
       };
 
+      this._logger.debug(
+        `Sending Realtime Auth request for authorization ${authorization.id} to url: ${authorization.realTimeAuthUrl}`,
+      );
+
       const headers: { [key: string]: string } = {
         'Content-Type': 'application/json',
       };
 
-      const requestTimeoutMs = this._config.realTimeAuthRequestTimeoutMs ?? 8000;
-      expiresAt = Date.now() + requestTimeoutMs;
-      deadline = AbortSignal.timeout(requestTimeoutMs);
+      const expiresAt = Date.now() + (this._config.realTimeAuthRequestTimeoutMs ?? 8000);
+      const deadline = AbortSignal.timeout(this._config.realTimeAuthRequestTimeoutMs ?? 8000);
       if (this._oidcTokenProvider) {
-        reason = 'OIDC_TOKEN_UNAVAILABLE';
         try {
           const token = await beforeAuthorizationAbort(
             this._oidcTokenProvider.getToken(),
@@ -384,12 +277,10 @@ export class RealTimeAuthorizer implements IAuthorizer {
           throw error;
         }
       }
-      reason = 'REQUEST_DEADLINE_EXCEEDED';
       deadline.throwIfAborted();
       const remaining = Math.floor(expiresAt - Date.now()) - 50;
       if (remaining <= 0) throw new Error('Real-Time Auth deadline exceeded');
       headers['x-evyar-request-budget-ms'] = String(remaining);
-      reason = 'RELAY_REQUEST_FAILED';
       const response = await beforeAuthorizationAbort(
         fetch(authorization.realTimeAuthUrl, {
           method: 'POST',
@@ -401,42 +292,32 @@ export class RealTimeAuthorizer implements IAuthorizer {
       );
 
       if ('ok' in response && !response.ok) {
-        reason = 'RELAY_HTTP_ERROR';
-        if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) {
-          relayHttpStatus = response.status;
-        }
-        throw new Error('Realtime Auth endpoint rejected the request');
+        throw new Error(`Realtime Auth returned HTTP ${response.status}`);
       }
 
-      reason = 'RELAY_RESPONSE_UNREADABLE';
       const responseJson = await beforeAuthorizationAbort(response.json(), deadline);
       deadline.throwIfAborted();
-      reason = 'REQUEST_DEADLINE_EXCEEDED';
       if (Date.now() >= expiresAt) throw new Error('Real-Time Auth deadline exceeded');
 
       const realTimeAuth: RealTimeAuthorizationResponse =
         responseJson as RealTimeAuthorizationResponse;
       const allowed = realTimeAuth?.data?.allowed;
-      let relayDecision: RelayDecision | undefined;
+      this._logger.debug(`Real time auth response: ${allowed ?? 'MALFORMED'}`);
       if (allowed) {
         switch (allowed) {
           case 'ALLOWED':
             result = AuthorizationStatusEnum.Accepted;
             break;
           case 'BLOCKED':
-            relayDecision = allowed;
             result = AuthorizationStatusEnum.Blocked;
             break;
           case 'EXPIRED':
-            relayDecision = allowed;
             result = AuthorizationStatusEnum.Expired;
             break;
           case 'NO_CREDIT':
-            relayDecision = allowed;
             result = AuthorizationStatusEnum.NoCredit;
             break;
           case 'NOT_ALLOWED':
-            relayDecision = allowed;
             result = AuthorizationStatusEnum.NotAtThisLocation;
             break;
           default:
@@ -445,21 +326,8 @@ export class RealTimeAuthorizer implements IAuthorizer {
       } else {
         result = AuthorizationStatusEnum.Unknown;
       }
-      if (onRejected && result !== AuthorizationStatusEnum.Accepted) {
-        onRejected(
-          relayDecision
-            ? relayRejection(relayDecision, realTimeAuth.data)
-            : { reason: 'RELAY_DECISION_UNRECOGNIZED' },
-        );
-      }
-    } catch {
-      if (deadline?.aborted || (expiresAt !== undefined && Date.now() >= expiresAt)) {
-        reason = 'REQUEST_DEADLINE_EXCEEDED';
-      }
-      this._logger.error('Real-time authorization could not complete', {
-        reason,
-        relayHttpStatus,
-      });
+    } catch (error) {
+      this._logger.error(`Real-Time Auth failed: ${error}`);
       if (
         authorization.realTimeAuth === AuthorizationWhitelistEnum.AllowedOffline &&
         !requiresLiveTarget &&
@@ -467,11 +335,10 @@ export class RealTimeAuthorizer implements IAuthorizer {
       ) {
         result = AuthorizationStatusEnum.Accepted;
       }
-      if (result !== AuthorizationStatusEnum.Accepted) onRejected?.({ reason, relayHttpStatus });
     }
 
     if (this._calloutStore && chargingCalloutRef) {
-      result = await this.commitCalloutDecision(chargingCalloutRef, result, onRejected);
+      result = await this.commitCalloutDecision(chargingCalloutRef, result);
       if (result === AuthorizationStatusEnum.Accepted && context.nativeAdmissionRequest) {
         context.chargingAdmissionProvenance = {
           schemaVersion: '1.0.0',
@@ -496,8 +363,10 @@ export class RealTimeAuthorizer implements IAuthorizer {
         authorization,
         String(authorization.id!),
       );
-    } catch {
-      this._logger.error('Failed to save realTimeAuthLastAttempt');
+    } catch (error) {
+      this._logger.error(
+        `Failed to save realTimeAuthLastAttempt for authorization ${authorization.id}: ${error}`,
+      );
     }
 
     return result;
@@ -513,29 +382,30 @@ export class RealTimeAuthorizer implements IAuthorizer {
   private async commitCalloutDecision(
     ref: string,
     result: AuthorizationStatusEnumType,
-    onRejected?: (rejection: RealTimeRejection) => void,
   ): Promise<AuthorizationStatusEnumType> {
     const store = this._calloutStore!;
     const now = new Date();
     if (result === AuthorizationStatusEnum.Accepted) {
       try {
         if (await store.markAuthorized(ref, now)) return result;
-        onRejected?.({ reason: 'CALLOUT_NOT_PENDING' });
-        this._logger.warn('Late real-time authorization was not applied: callout no longer pending');
-      } catch {
-        onRejected?.({ reason: 'CALLOUT_AUTHORIZATION_WRITE_FAILED' });
-        this._logger.error('Could not persist real-time callout authorization');
+      } catch (error) {
+        this._logger.error(`Could not record authorization of callout ${ref}: ${error}`);
       }
+      this._logger.warn(
+        `Callout ${ref} was no longer pending: a late acceptance cannot authorize power`,
+      );
       return AuthorizationStatusEnum.Invalid;
     }
     try {
       if (await store.markDeclined(ref, newCoreEvidenceRef(), now)) {
         void this._declineNotifier
           ?.flush()
-          .catch(() => this._logger.error('Could not flush real-time callout declines'));
+          .catch((error) => this._logger.error(`decline flush failed: ${error}`));
       }
-    } catch {
-      this._logger.error('Could not durably decline real-time callout; no receipt will be emitted');
+    } catch (error) {
+      this._logger.error(
+        `Could not durably decline callout ${ref}; no receipt will be emitted: ${error}`,
+      );
     }
     return result;
   }

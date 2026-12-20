@@ -1074,7 +1074,7 @@ export class DrizzleTransactionRepository
 
       const authorization = await this.findAuthorizationByIdToken(ctx, tenantId, request.idTag);
       if (!authorization) {
-        this.logger.warn('StartTransaction authorization no longer exists');
+        this.logger.warn(`Authorization with idToken ${request.idTag} does not exist.`);
       }
 
       if (locationId === null) {

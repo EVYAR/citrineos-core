@@ -250,30 +250,19 @@ describe('EVYAR mandatory admission boundary', () => {
   it('does not turn an unresolved named start into an inferred single-connector authorization', async () => {
     const mock = fetchResponse();
     const { authorizer } = build();
-    const onRejected = vi.fn();
     expect(
-      await authorizer.authorize(
-        auth({ realTimeAuth: Whitelist.AllowedOffline }),
-        { ...context(), requiresExplicitAuthorizationTarget: true },
-        undefined,
-        undefined,
-        onRejected,
-      ),
+      await authorizer.authorize(auth({ realTimeAuth: Whitelist.AllowedOffline }), {
+        ...context(),
+        requiresExplicitAuthorizationTarget: true,
+      }),
     ).toBe(Status.Invalid);
     expect(mock).not.toHaveBeenCalled();
-    expect(onRejected).toHaveBeenCalledExactlyOnceWith({ reason: 'EXPLICIT_TARGET_NOT_FENCEABLE' });
   });
   it('does not accept power when durable authorization decision fails', async () => {
     fetchResponse();
     const { authorizer, store } = build();
     vi.spyOn(store, 'markAuthorized').mockRejectedValueOnce(new Error('database unavailable'));
-    const onRejected = vi.fn();
-    expect(await authorizer.authorize(auth(), context(), evse, connector, onRejected)).toBe(
-      Status.Invalid,
-    );
-    expect(onRejected).toHaveBeenCalledExactlyOnceWith({
-      reason: 'CALLOUT_AUTHORIZATION_WRITE_FAILED',
-    });
+    expect(await authorizer.authorize(auth(), context(), evse, connector)).toBe(Status.Invalid);
   });
   it('bounds a stalled fetch and fences a late approval', async () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
